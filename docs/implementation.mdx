@@ -31,6 +31,7 @@ apexium-log/
 │   │   ├── TraceFlagService.kt
 │   │   ├── ApexClassMetadataService.kt
 │   │   ├── ApexTriggerMetadataService.kt
+│   │   ├── ApexPageMetadataService.kt
 │   │   ├── DebugLevelMetadataService.kt
 │   │   ├── MetadataDetailService.kt
 │   │   ├── MetadataHistoryService.kt
@@ -62,7 +63,8 @@ apexium-log/
 | `ApexLogService` | service | Log query, download, delete from Salesforce + local storage |
 | `TraceFlagService` | service | TraceFlag CRUD via Salesforce Tooling API |
 | `TraceJobService` | service.impl | Managed trace jobs with sliding window auto-renewal |
-| `MetadataHistoryService` | service | Change timeline and body diff comparison |
+| `ApexPageMetadataService` | service | Visualforce page tracking and search |
+| `MetadataHistoryService` | service | Revision timeline and diff comparison |
 | `MetadataDetailService` | service | Deep details with coverage and test classes |
 | `ReportMetadataService` | service | Report metadata, describe, SOQL conversion |
 | `OrgContextService` | service.impl | Multi-org context and Redis cache management |
@@ -109,26 +111,27 @@ fun renewJob(job: TraceJob) {
 
 ## Metadata Change Tracking
 
-Scheduled polling detects changes in Apex classes and triggers:
+Incremental polling detects changes in Apex classes, triggers, and Visualforce pages:
 
 ```
-Every 6 hours (configurable):
+Every 15 minutes (configurable):
   ↓
-1. Fetch all ApexClass/ApexTrigger from Salesforce Tooling API
+1. Fetch changed ApexClass/ApexTrigger/ApexPage records from Salesforce Tooling API
    ↓
-2. Compare with local database records
+2. Compare content hash with latest stored revision
    ↓
-3. If body changed → store snapshot in MinIO, record history entry
+3. If body changed → store revision body in MinIO, record revision metadata
    ↓
-4. History includes: who changed, when, old body reference
+4. Revision includes: revision number, who changed it, when, source, API version
    ↓
-5. Diff endpoint compares current body vs any historical snapshot
+5. Diff endpoint compares any two revisions, or previous vs current by default
 ```
 
 **Storage flow:**
-- Current body → PostgreSQL `body_text` column
-- Historical snapshots → MinIO (`sfdc-bucket/classes/{id}/{timestamp}`)
-- Diff → fetch both bodies, compute line-by-line diff
+- Revision metadata → PostgreSQL `metadata_revision` table
+- Revision bodies → MinIO (`sfdc-bucket`, long-term retention)
+- Listing records → PostgreSQL `apex_classes`, `apex_triggers`, `apex_pages`
+- Diff → fetch both revision bodies from MinIO, compute line-by-line diff
 
 ## Log Polling & Storage
 
@@ -200,7 +203,7 @@ Bash script that orchestrates the entire stack:
 | Property | Value | Description |
 | --- | --- | --- |
 | `log.poll.rate` | `PT1M` | Log polling interval (ISO 8601) |
-| `metadata.poll.rate` | `PT6H` | Metadata polling interval |
+| `metadata.poll.rate` | `PT15M` | Metadata polling interval |
 | `metadata.poll.batch-size` | `200` | Records per metadata batch |
 | `log.retention.days` | `15` | Days to retain logs |
 | `log.retention.cron` | `0 0 6 * * ?` | Cleanup schedule (6 AM daily) |

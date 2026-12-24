@@ -16,8 +16,9 @@ description: Glossary, troubleshooting, FAQ, and useful references.
 | Debug Level | Configuration controlling which events are logged (e.g., DB, FINEST, PROFILING). |
 | Apex Class | Compiled Apex code unit in Salesforce. Tracked by Apexium for metadata changes. |
 | Apex Trigger | Apex code that runs before/after DML events. Tracked by Apexium for metadata changes. |
+| Visualforce Page | Salesforce page built with Visualforce markup. Tracked by Apexium for metadata changes. |
 | Coverage | Percentage of Apex code executed by tests. Viewed via Apexium's coverage reports. |
-| Metadata | Apex classes, triggers, reports, debug levels, and other Salesforce configuration objects. |
+| Metadata | Apex classes, triggers, Visualforce pages, reports, debug levels, and other Salesforce configuration objects. |
 | Connected App | Salesforce app configured with OAuth 2.0 (Client Credentials flow) for API access. |
 | MinIO | S3-compatible object storage used by Apexium for log bodies and metadata snapshots. |
 | Org Context | Multi-org management — Apexium tracks which Salesforce org is currently active. |
@@ -44,7 +45,7 @@ description: Glossary, troubleshooting, FAQ, and useful references.
 
 | Issue | Cause | Fix |
 | --- | --- | --- |
-| Changes not detected | Polling interval | Metadata polls every 6 hours, wait or restart |
+| Changes not detected | Polling interval | Metadata polls every 15 minutes, wait or restart |
 | No classes showing | Not synced yet | Wait for next metadata poll cycle |
 | Diff not available | No history recorded | Changes only tracked after Apexium starts polling |
 
@@ -87,10 +88,10 @@ A: Indefinitely with Trace Jobs — they use a sliding window to renew before th
 ### Metadata
 
 **Q: How often does Apexium check for changes?**
-A: Every 6 hours by default. Configurable via `metadata.poll.rate`.
+A: Every 15 minutes by default. Configurable via `metadata.poll.rate`.
 
 **Q: Does it track all metadata types?**
-A: Currently tracks Apex Classes, Apex Triggers, and Reports. More types planned.
+A: Change history currently covers Apex Classes, Apex Triggers, and Visualforce pages. Reports, debug levels, and users are also browsable.
 
 ### Deployment
 
@@ -120,7 +121,10 @@ curl -X POST http://localhost:8080/api/sfdc/logs/trace-jobs \
   -d '{"userId":"005...","startTime":"2026-09-15T09:00:00Z","endTime":"2026-09-15T17:00:00Z","logLevel":"DEBUG"}'
 
 # Get metadata history
-curl http://localhost:8080/api/sfdc/metadata/history/class/01p...
+curl http://localhost:8080/api/sfdc/metadata/history/ApexClass/01p...
+
+# Compare two metadata revisions
+curl "http://localhost:8080/api/sfdc/metadata/history/ApexClass/01p.../diff?fromRevision=1&toRevision=2"
 
 # Flush cache
 curl -X POST http://localhost:8080/admin/cache/flush
