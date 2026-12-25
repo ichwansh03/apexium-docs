@@ -10,6 +10,7 @@ const pngContext = require.context('../../../static/img', false, /\.png$/);
 const titles = {
   apex_class: 'Apex Class',
   debug_levels: 'Debug Levels',
+  diff_metadata: 'Metadata Diff',
   logs: 'Debug Logs',
   metadata_class: 'Metadata Class',
   reports: 'Reports',

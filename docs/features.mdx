@@ -37,12 +37,16 @@ View code coverage for all Apex Classes and Triggers in a centralized dashboard,
 
 ## 🔍 Metadata Change Tracking
 
-Detect changes in Apex Classes and Triggers through scheduled polling, with a timeline view and body diff comparison via MinIO-stored snapshots.
+Track changes in Apex Classes, Apex Triggers, and Visualforce pages through incremental scheduled polling. Every change creates a revision snapshot in MinIO, with a timeline and a diff view for comparing any two revisions.
 
-- **Change timeline** – see who changed what and when, ordered newest first.
-- **Body snapshots** – historical versions stored in MinIO for long-term retention.
-- **Diff comparison** – view line-by-line differences between any two versions.
-- **Scheduled polling** – checks for metadata changes every 6 hours automatically.
+- **Change timeline** – see revision number, who changed it, and when, ordered newest first.
+- **Body snapshots** – every revision body is stored in MinIO for long-term retention.
+- **Revision diff** – compare any two versions with the From / To selectors, defaulting to previous vs current. Added and removed lines are highlighted.
+- **Scheduled polling** – checks for metadata changes every 15 minutes automatically.
+
+![Metadata diff view showing From/To revision selectors, line numbers, and highlighted added and removed lines](/img/diff_metadata.png)
+
+*Revision diff view comparing two versions of an Apex class.*
 
 ## 🧩 Report-SOQL Conversion
 
@@ -63,7 +67,7 @@ Browse all past and active Trace Jobs, and adopt any existing Salesforce TraceFl
 
 ## 🗃️ Extended Debug Log Retention
 
-Retain Debug Logs for up to 30 days, even after they have expired or been removed from Salesforce.
+Retain Debug Logs for 15+ days by default, even after they have expired or been removed from Salesforce.
 
 - **15-day default** – configurable retention period via `log.retention.days`.
 - **Automated cleanup** – daily cron job removes expired logs.

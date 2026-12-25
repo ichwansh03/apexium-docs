@@ -24,7 +24,7 @@ const features = [
     icon: '🔍',
     title: 'Metadata Tracking',
     description:
-      'Detect changes in Apex Classes and Triggers through scheduled polling, with a timeline view and body diff comparison via MinIO-stored snapshots. History records include who made the change and when.',
+      'Detect changes in Apex Classes, Apex Triggers, and Visualforce pages through scheduled polling, with a revision timeline and side-by-side diff comparison via MinIO-stored snapshots. History records include who made the change and when.',
   },
   {
     icon: '♻️',

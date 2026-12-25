@@ -220,7 +220,15 @@ Cancels a managed trace job and deletes its associated TraceFlag from Salesforce
 
 ## Metadata
 
-The Metadata API tracks Apex classes and triggers in your Salesforce org. It detects changes through scheduled polling, stores body snapshots for comparison, and provides diff views to see exactly what changed between versions.
+The Metadata API tracks Apex classes, triggers, and Visualforce pages in your Salesforce org. It detects changes through incremental scheduled polling every 15 minutes by default, stores revision bodies in MinIO, and provides revision history and diff endpoints to see exactly what changed between versions.
+
+### Get Metadata Sync Status
+
+Returns the current metadata sync state for the active Salesforce org, including baseline/incremental status and per-type progress. Use this to check whether polling is running or completed.
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| GET | `/api/sfdc/metadata/sync-status` | Current metadata sync state for the active org |
 
 ### Get Metadata Details
 
@@ -234,30 +242,50 @@ Retrieves deep details for a specific Apex class or trigger, including code cove
 
 | Param | Type | Description |
 | --- | --- | --- |
-| `type` | string | `class` or `trigger` |
+| `type` | string | `ApexClass` or `ApexTrigger` |
 | `id` | string | Salesforce record ID |
 
 ### Get Metadata History
 
-Returns the change history timeline for a specific Apex class or trigger, ordered newest first. Shows who made each change and when. Use this to track the evolution of a class over time.
+Returns the revision history for a specific Apex class, trigger, or Visualforce page, ordered newest first. Each entry includes revision number, who changed it, and when. Use this to track the evolution of metadata over time.
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/sfdc/metadata/history/{type}/{id}` | Change history timeline for a specific Apex class or trigger |
+| GET | `/api/sfdc/metadata/history/{type}/{id}` | Revision history for a specific Apex class, trigger, or Visualforce page |
+
+**Path Parameters:**
+
+| Param | Type | Description |
+| --- | --- | --- |
+| `type` | string | `ApexClass`, `ApexTrigger`, or `ApexPage` |
+| `id` | string | Salesforce record ID |
 
 ### Get Metadata Diff
 
-Returns a diff between the current body and a specific historical snapshot. Shows exactly what lines were added, removed, or modified. Use this for code review or debugging regressions.
+Returns a diff between two revisions. Defaults to previous revision vs current revision. Shows exactly what lines were added, removed, or modified. The UI exposes From / To selectors; use `fromRevision` and `toRevision` for an explicit comparison.
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/sfdc/metadata/history/{type}/{id}/diff` | Diff between current body and a historical snapshot |
+| GET | `/api/sfdc/metadata/history/{type}/{id}/diff` | Diff between two metadata revisions |
+
+**Path Parameters:**
+
+| Param | Type | Description |
+| --- | --- | --- |
+| `type` | string | `ApexClass`, `ApexTrigger`, or `ApexPage` |
+| `id` | string | Salesforce record ID |
 
 **Query Parameters:**
 
 | Param | Type | Default | Description |
 | --- | --- | --- | --- |
-| `historyId` | long | — | ID of the historical snapshot to diff |
+| `fromRevision` | long | previous revision | Revision ID to compare from |
+| `toRevision` | long | current revision | Revision ID to compare to; used with `fromRevision` |
+| `historyId` | long | — | Single historical revision to compare against the current revision |
+
+When `fromRevision` and `toRevision` are both provided, those revisions are compared. With only `fromRevision`, or with `historyId`, the selected revision is compared against the current revision. With no parameters, previous vs current is used.
+
+**Response Fields:** `previousBody`, `latestBody`, `fromRevisionId`, `toRevisionId`, `fromChangedAt`, `toChangedAt`.
 
 ---
 
@@ -367,6 +395,43 @@ Searches for Apex triggers stored in the local database. Use this for fast, inde
 | Param | Type | Default | Description |
 | --- | --- | --- | --- |
 | `name` | string | — | Filter by trigger name |
+| `size` | int | 10 | Records per page |
+| `page` | int | 0 | Page number (0-indexed) |
+
+---
+
+## Visualforce Pages
+
+The Visualforce API provides access to your Salesforce org's Visualforce pages. You can fetch from Salesforce directly or search the local database.
+
+### Get Visualforce Pages from Salesforce
+
+Retrieves Visualforce pages directly from Salesforce.
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| GET | `/api/sfdc/metadata/visualforce` | Retrieves Visualforce pages from Salesforce |
+
+**Query Parameters:**
+
+| Param | Type | Default | Description |
+| --- | --- | --- | --- |
+| `size` | int | 10 | Records per page |
+| `page` | int | 0 | Page number (0-indexed) |
+
+### Search Visualforce Pages in Database
+
+Searches for Visualforce pages stored in the local database. Use this for fast, indexed searches.
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| GET | `/api/sfdc/metadata/visualforce/db` | Search Visualforce pages stored locally |
+
+**Query Parameters:**
+
+| Param | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | — | Filter by Visualforce page name |
 | `size` | int | 10 | Records per page |
 | `page` | int | 0 | Page number (0-indexed) |
 

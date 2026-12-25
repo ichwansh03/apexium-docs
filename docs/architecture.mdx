@@ -48,7 +48,7 @@ Located in `src/main/kotlin/com/observability/sfdc/`. Organized into layered pac
 | `service` | Business logic — ApexLogService, TraceFlagService, TraceJobService, MetadataHistoryService, ReportMetadataService, UserService |
 | `service.impl` | Concrete implementations — OrgContextService, TraceJobService |
 | `repository` | JPA/SQL repositories for PostgreSQL access |
-| `domain` | Entity classes — Log, ApexClass, ApexTrigger, TraceJob, DebugLevel, Report, User |
+| `domain` | Entity classes — Log, ApexClass, ApexTrigger, ApexPage, TraceJob, DebugLevel, Report, User |
 | `dto` | Data transfer objects for API requests/responses |
 | `config` | Spring configuration — security, scheduling, MinIO, Redis, CORS |
 | `exception` | Custom exception types |
@@ -63,7 +63,8 @@ Located in `src/main/kotlin/com/observability/sfdc/`. Organized into layered pac
 | `TraceJobService` | Managed trace jobs with sliding window — auto-renews flags before 24h expiry |
 | `ApexClassMetadataService` | Track and search Apex classes |
 | `ApexTriggerMetadataService` | Track and search Apex triggers |
-| `MetadataHistoryService` | Change timeline and body diff comparison |
+| `ApexPageMetadataService` | Track and search Visualforce pages |
+| `MetadataHistoryService` | Revision history and diff comparison |
 | `MetadataDetailService` | Deep details including coverage and test classes |
 | `ReportMetadataService` | Report metadata, describe, and SOQL conversion |
 | `DebugLevelMetadataService` | Debug level configurations |
@@ -82,9 +83,9 @@ Defined in `docker-compose.yml`:
 | Service | Image | Port | Purpose |
 | --- | --- | --- | --- |
 | **app** | Custom build | 8080 | Kotlin/Spring Boot backend |
-| **db** | `postgres:17` | 5432 | Structured data — logs, classes, triggers, trace jobs, metadata history |
+| **db** | `postgres:17` | 5432 | Structured data — logs, classes, triggers, Visualforce pages, trace jobs, metadata revisions |
 | **redis** | `redis:alpine` | 6379 | Caching — Salesforce tokens, metadata queries, user sessions |
-| **minio** | `quay.io/minio/minio` | 9000/9001 | Object storage — log body files, Apex class/trigger body snapshots |
+| **minio** | `quay.io/minio/minio` | 9000/9001 | Object storage — log body files, Apex class/trigger/Visualforce body snapshots |
 
 ## Data Flow
 
@@ -97,14 +98,14 @@ Scheduler → ApexLogService → Salesforce Tooling API → Fetch new ApexLog re
                             Store log body in MinIO
 ```
 
-### Metadata Polling (every 6 hours)
+### Metadata Polling (every 15 minutes)
 
 ```
-Scheduler → Metadata services → Salesforce Tooling API → Fetch ApexClass, ApexTrigger, DebugLevel
+Scheduler → Metadata services → Salesforce Tooling API → Fetch ApexClass, ApexTrigger, ApexPage
                                         ↓
                                 Store in PostgreSQL
-                                Snapshot bodies in MinIO
-                                Record change history (who, when)
+                                Snapshot revision bodies in MinIO
+                                Record revision history (who, when)
 ```
 
 ### Trace Job Lifecycle
@@ -136,9 +137,10 @@ React Frontend → REST API → Controller → Service → Salesforce API / Post
 | `logs` | Debug log metadata — ID, author, class, request time, org ID |
 | `apex_classes` | Apex class records — name, body, coverage, org ID |
 | `apex_triggers` | Apex trigger records — name, body, org ID |
+| `apex_pages` | Visualforce page records — name, markup, org ID |
 | `trace_jobs` | Managed trace jobs — target user, status, schedule config |
 | `debug_levels` | Debug level configurations |
-| `metadata_history` | Change timeline — entity type, entity ID, changed by, changed at, body snapshot reference |
+| `metadata_revision` | Revision timeline — entity type, entity ID, revision number, content hash, changed by, changed at, source, API version |
 | `reports` | Report metadata |
 | `users` | Salesforce user records |
 
@@ -146,7 +148,7 @@ React Frontend → REST API → Controller → Service → Salesforce API / Post
 
 | Bucket | Stores |
 | --- | --- |
-| `sfdc-bucket` | Full debug log body files (.gz), Apex class/trigger body snapshots for diff comparison |
+| `sfdc-bucket` | Full debug log body files (.gz), Apex class/trigger/Visualforce revision body snapshots for diff comparison |
 
 ### Redis
 
@@ -163,7 +165,7 @@ Defined in `application.properties`:
 | Setting | Value | Purpose |
 | --- | --- | --- |
 | `log.poll.rate` | 1 minute | How often to poll for new debug logs |
-| `metadata.poll.rate` | 6 hours | How often to poll for metadata changes |
+| `metadata.poll.rate` | 15 minutes | How often to poll for metadata changes |
 | `metadata.poll.batch-size` | 200 | Records per metadata poll batch |
 | `log.retention.days` | 15 | Days to retain logs before cleanup |
 | `log.retention.cron` | `0 0 6 * * ?` | Daily cleanup schedule (6 AM) |
