@@ -3,19 +3,19 @@ import {useColorMode} from '@docusaurus/theme-common';
 
 export default function ColorModeToggle({className}) {
   const {isDarkTheme, setLightTheme, setDarkTheme} = useColorMode();
-  const [checked, setChecked] = useState(isDarkTheme);
+  const [checked, setChecked] = useState(!isDarkTheme);
 
   useEffect(() => {
-    setChecked(isDarkTheme);
+    setChecked(!isDarkTheme);
   }, [isDarkTheme]);
 
   const handleChange = useCallback(() => {
     const next = !checked;
     setChecked(next);
     if (next) {
-      setDarkTheme();
-    } else {
       setLightTheme();
+    } else {
+      setDarkTheme();
     }
   }, [checked, setDarkTheme, setLightTheme]);
 

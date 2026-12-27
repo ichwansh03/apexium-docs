@@ -1,82 +1,109 @@
 ---
 sidebar_position: 4
 title: Implementation Details
-description: "Dive into the codebase: modules, key classes, and how core features work."
+description: How each feature and menu is implemented, and the approach behind it.
 ---
 
 # ⚙️ Implementation Details
 
-Dive into the codebase: modules, key classes, and how core features work.
+How each Apexium feature and menu is implemented. For the visual data flow of each feature, see [Architecture & Design](./architecture.mdx).
 
-## Repository Structure
+## Debug Logs
+
+**Approach:** Scheduled polling plus local persistence. Salesforce is the source of truth for new logs; PostgreSQL gives fast indexed searches; MinIO stores full compressed bodies.
+
+**Key classes & endpoints**
+
+- `SalesforceLogController` — logs endpoints
+- `ApexLogService` — query, download, delete
+- `GET /api/sfdc/logs`, `GET /api/sfdc/logs/db`, `GET /api/sfdc/logs/{id}/body`, `GET /api/sfdc/logs/{id}/download`, `DELETE /api/sfdc/logs/{id}`, `DELETE /api/sfdc/logs`
+
+**Implementation flow**
 
 ```
-apexium-log/
-├── apexium                          # CLI wrapper (bash) — setup wizard, stack control
-├── frontend/                        # React/TypeScript frontend (Vite, git submodule)
-├── src/main/kotlin/com/observability/sfdc/
-│   ├── SfdcApplication.kt           # Spring Boot entry point
-│   ├── config/                      # Spring configuration
-│   │   ├── MinioConfig.kt           # MinIO (S3) client setup
-│   │   ├── OpenApiConfig.kt         # Swagger/OpenAPI documentation
-│   │   ├── RedisConfig.kt           # Redis cache configuration
-│   │   └── SecurityConfig.kt        # CORS, API key auth
-│   ├── controller/                  # REST endpoints
-│   │   ├── AdminController.kt       # Cache management
-│   │   ├── SalesforceLogController.kt       # Logs, trace flags, trace jobs
-│   │   ├── SalesforceMetadataController.kt  # Classes, triggers, reports, debug levels
-│   │   └── SalesforceUserController.kt      # User retrieval
-│   ├── service/                     # Business logic interfaces
-│   │   ├── ApexLogService.kt
-│   │   ├── TraceFlagService.kt
-│   │   ├── ApexClassMetadataService.kt
-│   │   ├── ApexTriggerMetadataService.kt
-│   │   ├── ApexPageMetadataService.kt
-│   │   ├── DebugLevelMetadataService.kt
-│   │   ├── MetadataDetailService.kt
-│   │   ├── MetadataHistoryService.kt
-│   │   ├── ReportMetadataService.kt
-│   │   ├── UserService.kt
-│   │   ├── AuthService.kt
-│   │   ├── SalesforceBaseService.kt
-│   │   └── impl/                    # Concrete implementations
-│   │       └── OrgContextService.kt
-│   ├── repository/                  # JPA repositories
-│   ├── domain/                      # Entity classes
-│   ├── dto/                         # Data transfer objects
-│   ├── exception/                   # Custom exceptions
-│   └── util/                        # Utility helpers
-├── docker-compose.yml               # Infrastructure orchestration
-├── pom.xml                          # Maven build (backend)
-└── .env                             # Environment config (generated, git-ignored)
+Every 1 minute:
+  ↓
+1. Query Salesforce Tooling API for new ApexLog records
+   ↓
+2. Filter out already-processed logs (by Salesforce ID)
+   ↓
+3. Store metadata in PostgreSQL (author, class, timestamp, size)
+   ↓
+4. Fetch full log body → compress → store in MinIO
+   ↓
+5. Body available via /api/sfdc/logs/{id}/body or /download
 ```
 
-## Key Packages & Classes
+- Local list queries PostgreSQL and supports `className`, `author`, `page`, and `size` filters.
+- Body requests check MinIO first, then fall back to Salesforce if the object is missing.
+- Download streams the `.gz` object from MinIO.
+- Single delete removes the record from Salesforce, PostgreSQL, and MinIO. Bulk delete accepts `ids`, or deletes all logs when omitted.
 
-| Class | Package | Purpose |
-| --- | --- | --- |
-| `SfdcApplication` | root | Spring Boot entry point |
-| `SalesforceLogController` | controller | Logs CRUD, trace flags, trace jobs endpoints |
-| `SalesforceMetadataController` | controller | Classes, triggers, reports, debug levels endpoints |
-| `SalesforceUserController` | controller | User retrieval endpoints |
-| `AdminController` | controller | Cache flush endpoint |
-| `ApexLogService` | service | Log query, download, delete from Salesforce + local storage |
-| `TraceFlagService` | service | TraceFlag CRUD via Salesforce Tooling API |
-| `TraceJobService` | service.impl | Managed trace jobs with sliding window auto-renewal |
-| `ApexPageMetadataService` | service | Visualforce page tracking and search |
-| `MetadataHistoryService` | service | Revision timeline and diff comparison |
-| `MetadataDetailService` | service | Deep details with coverage and test classes |
-| `ReportMetadataService` | service | Report metadata, describe, SOQL conversion |
-| `OrgContextService` | service.impl | Multi-org context and Redis cache management |
-| `SalesforceBaseService` | service | Base class for Salesforce API communication |
-| `AuthService` | service | Salesforce OAuth 2.0 token management |
-| `MinioConfig` | config | MinIO client and bucket setup |
-| `RedisConfig` | config | Redis cache manager configuration |
-| `SecurityConfig` | config | CORS origins and API key filter |
+**Retention:** Logs older than 15 days are cleaned up daily at 6 AM.
 
-## Trace Job Sliding Window
+**Important SOQL**
 
-The core innovation — solving Salesforce's 24-hour Trace Flag limit:
+```sql
+SELECT Id, Application, DurationMilliseconds, LogLength, LogUser.Name,
+       Operation, Request, StartTime, Status
+FROM ApexLog
+ORDER BY StartTime DESC
+LIMIT 200
+```
+
+**Official references**
+
+- [Salesforce Tooling API — ApexLog](https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/tooling_api_objects_apexlog.htm)
+- [Salesforce Tooling API — Introduction](https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/intro_api_tooling.htm)
+- [Salesforce SOQL & SOSL](https://developer.salesforce.com/docs/atlas.en-us.soql_sosl.meta/soql_sosl/sforce_api_calls_soql.htm)
+- [Salesforce OAuth 2.0 Client Credentials Flow](https://help.salesforce.com/s/articleView?id=sf.remoteaccess_oauth_client_credentials_flow.htm&type=5)
+- [PostgreSQL 17 Documentation](https://www.postgresql.org/docs/17/index.html)
+- [MinIO Documentation](https://min.io/docs/minio/linux/index.html)
+
+## Trace Flags
+
+**Approach:** Stateless proxy to Salesforce. TraceFlags are read from and written directly to Salesforce Tooling API through the backend; no local persistence.
+
+**Key classes & endpoints**
+
+- `SalesforceLogController` — trace flag endpoints
+- `TraceFlagService` — CRUD via Salesforce Tooling API
+- `POST /api/sfdc/logs/trace-flags`, `GET /api/sfdc/logs/trace-flags`, `GET /api/sfdc/logs/trace-flags/all`, `DELETE /api/sfdc/logs/trace-flags/{id}`
+
+**Implementation flow**
+
+1. Create maps the request (target user, start/end time, log level, recurrence) to a Salesforce TraceFlag and returns the new ID or API errors.
+2. Active list queries currently active TraceFlags from Salesforce.
+3. All list includes active and expired flags.
+4. Delete removes the TraceFlag from Salesforce immediately.
+
+**Important SOQL**
+
+```sql
+SELECT Id, TracedEntityId, DebugLevelId, LogType, StartDate, ExpirationDate
+FROM TraceFlag
+WHERE ExpirationDate > 2026-08-25T09:00:00Z
+ORDER BY ExpirationDate DESC
+```
+
+`ExpirationDate` in the example is a placeholder; the backend compares against the current time to separate active and expired flags.
+
+**Official references**
+
+- [Salesforce Tooling API — TraceFlag](https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/tooling_api_objects_traceflag.htm)
+- [Salesforce Tooling API — Introduction](https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/intro_api_tooling.htm)
+
+## Trace Jobs
+
+**Approach:** Salesforce's 24-hour TraceFlag limit is handled by a managed job persisted in PostgreSQL. A scheduler renews the flag with a sliding window before expiry, so logging continues without manual intervention.
+
+**Key classes & endpoints**
+
+- `TraceJobService` (`service/impl/`) — job creation, renewal, adoption, cancellation
+- `POST /api/sfdc/logs/trace-jobs`, `GET /api/sfdc/logs/trace-jobs`, `POST /api/sfdc/logs/trace-jobs/adopt`, `DELETE /api/sfdc/logs/trace-jobs/{id}`
+- PostgreSQL `trace_jobs` table — target user, status, schedule config, active flag ID
+
+**Sliding window**
 
 ```
 1. User creates TraceJob via API
@@ -91,8 +118,6 @@ The core innovation — solving Salesforce's 24-hour Trace Flag limit:
    ↓
 6. User cancels → flag deleted → job marked completed
 ```
-
-**Key class:** `TraceJobService` in `service/impl/`
 
 ```kotlin
 // Simplified flow
@@ -109,9 +134,69 @@ fun renewJob(job: TraceJob) {
 }
 ```
 
+**Adoption and cancellation**
+
+- Adopt accepts an existing TraceFlag's ID, traced entity, debug level, and expiry window, then creates a managed `TraceJob` record so renewal can take over.
+- Cancel deletes the associated TraceFlag from Salesforce and marks the job cancelled in PostgreSQL.
+- Job listing filters by `targetName` and returns active, completed, and cancelled jobs.
+
+**Official references**
+
+- [Salesforce Tooling API — TraceFlag](https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/tooling_api_objects_traceflag.htm)
+- [Salesforce OAuth 2.0 Client Credentials Flow](https://help.salesforce.com/s/articleView?id=sf.remoteaccess_oauth_client_credentials_flow.htm&type=5)
+
+## Metadata Browser
+
+**Approach:** Two data paths per metadata type. Live mode fetches current records from Salesforce; local mode searches the indexed PostgreSQL records populated by metadata polling. This avoids hitting Salesforce API limits during exploration.
+
+**Key classes & endpoints**
+
+- `SalesforceMetadataController` — metadata endpoints
+- `ApexClassMetadataService`, `ApexTriggerMetadataService`, `ApexPageMetadataService`
+- Live: `GET /api/sfdc/metadata/classes`, `GET /api/sfdc/metadata/triggers`, `GET /api/sfdc/metadata/visualforce`
+- Local: `GET /api/sfdc/metadata/classes/db`, `GET /api/sfdc/metadata/triggers/db`, `GET /api/sfdc/metadata/visualforce/db`
+
+**Implementation flow**
+
+1. Live requests map Salesforce Tooling API records to DTOs and return paginated results.
+2. Local requests query PostgreSQL by `name`, `page`, and `size`.
+3. Polled metadata in `apex_classes`, `apex_triggers`, and `apex_pages` drives the local search path.
+
+**Important SOQL**
+
+```sql
+-- Apex classes
+SELECT Id, Name, Body, ApiVersion, LastModifiedDate, LastModifiedBy.Name
+FROM ApexClass
+
+-- Apex triggers
+SELECT Id, Name, Body, TableEnumOrId, ApiVersion, LastModifiedDate, LastModifiedBy.Name
+FROM ApexTrigger
+
+-- Visualforce pages
+SELECT Id, Name, Markup, ApiVersion, LastModifiedDate, LastModifiedBy.Name
+FROM ApexPage
+```
+
+**Official references**
+
+- [Salesforce Tooling API — ApexClass](https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/tooling_api_objects_apexclass.htm)
+- [Salesforce Tooling API — ApexTrigger](https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/tooling_api_objects_apextrigger.htm)
+- [Salesforce Tooling API — ApexPage](https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/tooling_api_objects_apexpage.htm)
+- [Salesforce SOQL & SOSL](https://developer.salesforce.com/docs/atlas.en-us.soql_sosl.meta/soql_sosl/sforce_api_calls_soql.htm)
+
 ## Metadata Change Tracking
 
-Incremental polling detects changes in Apex classes, triggers, and Visualforce pages:
+**Approach:** Incremental scheduled polling with content hashing. Only changed metadata creates a new revision. Revision metadata lives in PostgreSQL; revision bodies are snapshotted in MinIO for long-term diffing.
+
+**Key classes & endpoints**
+
+- `MetadataHistoryService` — revision timeline and diff comparison
+- Apex class, trigger, and page metadata services — polling and record storage
+- `GET /api/sfdc/metadata/sync-status`, `GET /api/sfdc/metadata/history/{type}/{id}`, `GET /api/sfdc/metadata/history/{type}/{id}/diff`
+- PostgreSQL `metadata_revision` table — entity type, entity ID, revision number, content hash, changed by, changed at, source, API version
+
+**Polling flow**
 
 ```
 Every 15 minutes (configurable):
@@ -127,29 +212,169 @@ Every 15 minutes (configurable):
 5. Diff endpoint compares any two revisions, or previous vs current by default
 ```
 
-**Storage flow:**
+**Storage flow**
+
 - Revision metadata → PostgreSQL `metadata_revision` table
 - Revision bodies → MinIO (`sfdc-bucket`, long-term retention)
 - Listing records → PostgreSQL `apex_classes`, `apex_triggers`, `apex_pages`
 - Diff → fetch both revision bodies from MinIO, compute line-by-line diff
 
-## Log Polling & Storage
+**Diff rules**
 
-```
-Every 1 minute:
-  ↓
-1. Query Salesforce Tooling API for new ApexLog records
-   ↓
-2. Filter out already-processed logs (by Salesforce ID)
-   ↓
-3. Store metadata in PostgreSQL (author, class, timestamp, size)
-   ↓
-4. Fetch full log body → compress → store in MinIO
-   ↓
-5. Body available via /api/sfdc/logs/{id}/body or /download
+- No parameters: previous revision vs current revision.
+- `fromRevision` and `toRevision`: compare those two revisions.
+- Only `fromRevision`, or `historyId`: compare the selected revision against the current revision.
+- Response returns both bodies plus revision IDs and timestamps.
+
+**Official references**
+
+- [Salesforce Tooling API — ApexClass](https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/tooling_api_objects_apexclass.htm)
+- [Salesforce Tooling API — ApexTrigger](https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/tooling_api_objects_apextrigger.htm)
+- [Salesforce Tooling API — ApexPage](https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/tooling_api_objects_apexpage.htm)
+- [PostgreSQL 17 Documentation](https://www.postgresql.org/docs/17/index.html)
+- [MinIO Documentation](https://min.io/docs/minio/linux/index.html)
+
+## Coverage Reports
+
+**Approach:** On-demand deep metadata lookup. Coverage is not stored separately; it is fetched from Salesforce for a selected Apex class or trigger, together with related test classes.
+
+**Key classes & endpoints**
+
+- `MetadataDetailService` — deep details including coverage and test classes
+- `GET /api/sfdc/metadata/details/{type}/{id}`
+
+**Implementation flow**
+
+1. Accept `type` (`ApexClass` or `ApexTrigger`) and Salesforce record ID.
+2. Fetch code coverage percentage and test class relationships from Salesforce.
+3. Return the combined detail for the coverage view.
+4. On-demand report generation refreshes metrics from Salesforce.
+
+**Important SOQL**
+
+```sql
+-- Coverage per class or trigger
+SELECT ApexClassOrTriggerId, ApexClassOrTrigger.Name, NumLinesCovered, NumLinesUncovered
+FROM ApexCodeCoverageAggregate
+
+-- Coverage per test class and test method
+SELECT ApexTestClassId, ApexClassOrTriggerId, TestMethodName, NumLinesCovered, NumLinesUncovered
+FROM ApexCodeCoverage
 ```
 
-**Retention:** Logs older than 15 days are cleaned up daily at 6 AM.
+**Official references**
+
+- [Salesforce Tooling API — ApexCodeCoverageAggregate](https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/tooling_api_objects_apexcodecoverageaggregate.htm)
+- [Salesforce Tooling API — ApexCodeCoverage](https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/tooling_api_objects_apexcodecoverage.htm)
+- [Salesforce SOQL & SOSL](https://developer.salesforce.com/docs/atlas.en-us.soql_sosl.meta/soql_sosl/sforce_api_calls_soql.htm)
+
+## Report to SOQL
+
+**Approach:** Read report structure from Salesforce, then translate filters and columns into a SOQL string. Local report metadata is searchable for faster browsing.
+
+**Key classes & endpoints**
+
+- `ReportMetadataService` — report metadata, describe, SOQL conversion
+- `GET /api/sfdc/metadata/reports`, `GET /api/sfdc/metadata/reports/db`, `GET /api/sfdc/metadata/reports/{id}/describe`, `GET /api/sfdc/metadata/reports/{id}/soql`
+
+**Implementation flow**
+
+1. Report list fetches metadata from Salesforce or searches stored metadata in PostgreSQL by name.
+2. Describe calls the Salesforce Analytics API for filters, columns, and groupings.
+3. SOQL conversion maps report filters and selected columns into an equivalent SOQL query string.
+
+**Example converted SOQL**
+
+```sql
+SELECT Id, Name, Industry, AnnualRevenue
+FROM Account
+WHERE Industry = 'Technology' AND AnnualRevenue > 1000000
+ORDER BY AnnualRevenue DESC
+```
+
+The selected report columns become the `SELECT` fields; report filters become the `WHERE` clause. The exact output depends on the report definition returned by describe.
+
+**Official references**
+
+- [Salesforce Analytics API](https://developer.salesforce.com/docs/atlas.en-us.api_analytics.meta/api_analytics/)
+- [Salesforce Object Reference — Report](https://developer.salesforce.com/docs/atlas.en-us.object_reference.meta/object_reference/sforce_api_objects_report.htm)
+- [Salesforce SOQL & SOSL](https://developer.salesforce.com/docs/atlas.en-us.soql_sosl.meta/soql_sosl/sforce_api_calls_soql.htm)
+- [Salesforce REST API](https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/intro_what_is_rest_api.htm)
+
+## Debug Levels
+
+**Approach:** Live fetch from Salesforce plus local search. Stored configurations allow fast lookups without consuming Salesforce API calls.
+
+**Key classes & endpoints**
+
+- `DebugLevelMetadataService` — debug level configurations
+- `GET /api/sfdc/metadata/debug-levels`, `GET /api/sfdc/metadata/debug-levels/db`
+
+**Implementation flow**
+
+1. Live fetch retrieves debug configurations from Salesforce with pagination.
+2. Records are stored or cached for local use.
+3. Local search filters by `name` with pagination.
+
+**Important SOQL**
+
+```sql
+SELECT Id, DeveloperName, LogType, ApexCode, ApexProfiling, Callout, Database,
+       System, Validation, Visualforce, Workflow
+FROM DebugLevel
+```
+
+**Official references**
+
+- [Salesforce Tooling API — DebugLevel](https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/tooling_api_objects_debuglevel.htm)
+- [Salesforce SOQL & SOSL](https://developer.salesforce.com/docs/atlas.en-us.soql_sosl.meta/soql_sosl/sforce_api_calls_soql.htm)
+
+## Users
+
+**Approach:** Fetch active Salesforce users, cache repeated lookups, and keep local records for name search. Users feed TraceFlag targets and log author filtering.
+
+**Key classes & endpoints**
+
+- `SalesforceUserController`, `UserService`
+- `GET /api/sfdc/users`, `GET /api/sfdc/users/db`
+- Redis cache keys `sf_users:*`
+
+**Implementation flow**
+
+1. Live lookup fetches active users from Salesforce and caches them in Redis.
+2. Records are available in PostgreSQL for indexed local search.
+3. Local search filters by `name` with pagination.
+
+**Important SOQL**
+
+```sql
+SELECT Id, Name, Username, Email, IsActive
+FROM User
+WHERE IsActive = true
+ORDER BY Name
+```
+
+**Official references**
+
+- [Salesforce Object Reference — User](https://developer.salesforce.com/docs/atlas.en-us.object_reference.meta/object_reference/sforce_api_objects_user.htm)
+- [Salesforce REST API](https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/intro_what_is_rest_api.htm)
+- [Salesforce SOQL & SOSL](https://developer.salesforce.com/docs/atlas.en-us.soql_sosl.meta/soql_sosl/sforce_api_calls_soql.htm)
+
+## Admin Cache Management
+
+**Approach:** Explicit cache invalidation through Redis. Used after Salesforce changes that are not reflected in the app or when cached data is suspected stale.
+
+**Key classes & endpoints**
+
+- `AdminController` — cache management
+- `OrgContextService` — org context and Redis cache management
+- `POST /admin/cache/flush`
+
+**Implementation flow**
+
+1. Flush removes Salesforce-related Redis keys: `sf_tokens`, `sf_metadata`, `sf_users`.
+2. Response returns a confirmation message and the active org ID.
+3. The next request fetches fresh data from Salesforce.
 
 ## CLI (`apexium`)
 
