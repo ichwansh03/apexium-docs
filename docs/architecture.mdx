@@ -1,191 +1,326 @@
 ---
 sidebar_position: 3
 title: Architecture & Design
-description: High‑level system design, components, and data flow.
+description: Goals and data flows for every Apexium feature.
 ---
 
 # 🧩 Architecture & Design
 
-High‑level system design, components, and data flow.
+Apexium is a Salesforce debugging companion. This page explains **what each menu does**, **why it exists**, and **how data moves** from the UI through the backend to Salesforce and local storage.
 
-## System Overview
+**Diagram legend**
 
-Apexium-log is a full-stack application with a Kotlin/Spring Boot backend, React/TypeScript frontend, and Docker Compose orchestrating infrastructure services. The backend periodically polls Salesforce via REST and Tooling APIs, stores data in PostgreSQL and MinIO, and caches frequently accessed data in Redis.
+- `UI` → React frontend
+- `Backend` → Kotlin/Spring Boot REST API
+- `Salesforce` → REST API, Tooling API, or Analytics API
+- `PostgreSQL` → metadata, history, and jobs
+- `MinIO` → log bodies and metadata snapshots
+- `Redis` → cached Salesforce tokens, metadata, and users
 
-```
-+----------------+      Tooling / REST API      +-------------------+
-|   Salesforce   | <----------------------------> |  Kotlin Backend  |
-| (ApexLogs,     |   (Poll logs & metadata)      |  (Spring Boot)   |
-|  ApexClass,    |                                |                   |
-|  ApexTrigger,  |                                +---------+---------+
-|  TraceFlag)    |                                          |
-+----------------+                          +---------------+---------------+
-                                            |               |               |
-                                            v               v               v
-                                    +-----------+   +-----------+   +---------------+
-                                    | PostgreSQL |   |   MinIO   |   |    Redis      |
-                                    | (Metadata, |   | (Log Body |   |  (Cache,      |
-                                    |  History,  |   |  Storage) |   |   Sessions)   |
-                                    |  Jobs)     |   |           |   |               |
-                                    +-----------+   +-----------+   +---------------+
-                                            |
-                                            v
-                                    +---------------+
-                                    | React Frontend|
-                                    | (TypeScript)  |
-                                    +---------------+
-```
+---
 
-## Components
+## Debug Logs
 
-### Backend (Kotlin / Spring Boot)
+**Goal:** Capture, store, search, and inspect Salesforce debug logs beyond Salesforce's native retention limits.
 
-Located in `src/main/kotlin/com/observability/sfdc/`. Organized into layered packages:
+```mermaid
+flowchart LR
+    SCH[Scheduler] -->|"every 1 minute"| BE[Backend]
+    BE -->|"poll new logs"| SF[Salesforce Tooling API]
+    SF -->|"log headers"| BE
+    BE -->|"store metadata"| DB[(PostgreSQL)]
+    BE -->|"fetch and store body .gz"| S3[(MinIO)]
 
-| Package | Responsibility |
-| --- | --- |
-| `controller` | REST endpoints — AdminController, SalesforceLogController, SalesforceMetadataController, SalesforceUserController |
-| `service` | Business logic — ApexLogService, TraceFlagService, TraceJobService, MetadataHistoryService, ReportMetadataService, UserService |
-| `service.impl` | Concrete implementations — OrgContextService, TraceJobService |
-| `repository` | JPA/SQL repositories for PostgreSQL access |
-| `domain` | Entity classes — Log, ApexClass, ApexTrigger, ApexPage, TraceJob, DebugLevel, Report, User |
-| `dto` | Data transfer objects for API requests/responses |
-| `config` | Spring configuration — security, scheduling, MinIO, Redis, CORS |
-| `exception` | Custom exception types |
-| `util` | Utility helpers |
-
-**Key services:**
-
-| Service | Purpose |
-| --- | --- |
-| `ApexLogService` | Query, download, delete debug logs from Salesforce and local storage |
-| `TraceFlagService` | CRUD TraceFlags via Salesforce Tooling API |
-| `TraceJobService` | Managed trace jobs with sliding window — auto-renews flags before 24h expiry |
-| `ApexClassMetadataService` | Track and search Apex classes |
-| `ApexTriggerMetadataService` | Track and search Apex triggers |
-| `ApexPageMetadataService` | Track and search Visualforce pages |
-| `MetadataHistoryService` | Revision history and diff comparison |
-| `MetadataDetailService` | Deep details including coverage and test classes |
-| `ReportMetadataService` | Report metadata, describe, and SOQL conversion |
-| `DebugLevelMetadataService` | Debug level configurations |
-| `UserService` | Salesforce user retrieval and search |
-| `OrgContextService` | Multi-org context and Redis cache management |
-| `AuthService` | Salesforce OAuth 2.0 authentication |
-
-### Frontend (React / TypeScript)
-
-Located in `frontend/`. Built with Vite. Communicates with the backend via REST API.
-
-### Infrastructure Services
-
-Defined in `docker-compose.yml`:
-
-| Service | Image | Port | Purpose |
-| --- | --- | --- | --- |
-| **app** | Custom build | 8080 | Kotlin/Spring Boot backend |
-| **db** | `postgres:17` | 5432 | Structured data — logs, classes, triggers, Visualforce pages, trace jobs, metadata revisions |
-| **redis** | `redis:alpine` | 6379 | Caching — Salesforce tokens, metadata queries, user sessions |
-| **minio** | `quay.io/minio/minio` | 9000/9001 | Object storage — log body files, Apex class/trigger/Visualforce body snapshots |
-
-## Data Flow
-
-### Log Polling (every 1 minute)
-
-```
-Scheduler → ApexLogService → Salesforce Tooling API → Fetch new ApexLog records
-                                    ↓
-                            Store metadata in PostgreSQL
-                            Store log body in MinIO
+    U[User] --> UI[Debug Logs Menu]
+    UI -->|"GET /logs/db"| BE
+    BE -->|"query metadata"| DB
+    DB -->|"filtered log list"| UI
+    UI -->|"GET /logs/{id}/body"| BE
+    BE -->|"read body"| S3
+    BE -->|"fallback if missing"| SF
+    S3 -->|"full log text"| UI
+    UI -->|"GET /logs/{id}/download"| BE
+    BE -->|"download .gz"| S3
+    UI -->|"DELETE /logs/{id}"| BE
+    BE -->|"delete log"| SF
+    BE -->|"delete metadata"| DB
+    BE -->|"delete object"| S3
 ```
 
-### Metadata Polling (every 15 minutes)
+**Data flow**
 
+1. The scheduler polls Salesforce every minute for new `ApexLog` records.
+2. The backend stores log headers (author, class, request time, org) in PostgreSQL and the compressed log body in MinIO.
+3. The Debug Logs menu reads the local database for fast filtering by class name, author, and time range.
+4. Opening a log reads the body from MinIO first. If the body is missing locally, the backend falls back to Salesforce.
+5. Downloading returns the `.gz` file from MinIO.
+6. Single or bulk delete removes the log from Salesforce, PostgreSQL, and MinIO.
+7. A daily cleanup job removes logs older than the configured retention period.
+
+---
+
+## Trace Flags
+
+**Goal:** Manually create, inspect, and delete Salesforce TraceFlags to control which users or classes generate debug logs.
+
+```mermaid
+flowchart LR
+    U[User] --> UI[Trace Flags Menu]
+    UI -->|"POST /logs/trace-flags"| BE[Backend]
+    BE -->|"create TraceFlag"| SF[Salesforce Tooling API]
+    SF -->|"TraceFlag ID / errors"| BE
+    BE -->|"result"| UI
+    UI -->|"GET /logs/trace-flags"| BE
+    BE -->|"list active flags"| SF
+    UI -->|"GET /logs/trace-flags/all"| BE
+    BE -->|"list all flags"| SF
+    UI -->|"DELETE /logs/trace-flags/{id}"| BE
+    BE -->|"delete TraceFlag"| SF
 ```
-Scheduler → Metadata services → Salesforce Tooling API → Fetch ApexClass, ApexTrigger, ApexPage
-                                        ↓
-                                Store in PostgreSQL
-                                Snapshot revision bodies in MinIO
-                                Record revision history (who, when)
+
+**Data flow**
+
+1. Creating a trace flag sends the target user, start/end time, log level, and recurrence to the backend.
+2. The backend creates the TraceFlag through the Salesforce Tooling API and returns the new ID or errors.
+3. Active and history views query Salesforce directly for current and expired TraceFlags.
+4. Deleting a flag removes it from Salesforce, stopping the tracing session immediately.
+
+---
+
+## Trace Jobs
+
+**Goal:** Manage long-running tracing sessions without hitting Salesforce's 24-hour TraceFlag limit.
+
+### Create and auto-renew
+
+```mermaid
+flowchart LR
+    U[User] --> UI[Trace Jobs Menu]
+    UI -->|"POST /logs/trace-jobs"| BE[Backend]
+    BE -->|"create TraceFlag"| SF[Salesforce Tooling API]
+    SF -->|"TraceFlag ID"| BE
+    BE -->|"save job config"| DB[(PostgreSQL)]
+    BE -->|"job created"| UI
+
+    SCH[Scheduler] -->|"check expiry"| DB
+    SCH -->|"before 24h expiry"| BE
+    BE -->|"delete old TraceFlag"| SF
+    BE -->|"create new TraceFlag"| SF
+    BE -->|"update job and flag ID"| DB
+    SCH -->|"monitor active job"| UI
 ```
 
-### Trace Job Lifecycle
+**Data flow**
 
+1. The user creates a trace job with a target user, log level, and schedule.
+2. The backend creates the initial TraceFlag in Salesforce and saves the job configuration in PostgreSQL.
+3. A scheduler monitors the job and its flag expiry.
+4. Before the 24-hour limit, the backend deletes the old flag, creates a new flag, and updates the job with the new flag ID. Logging continues without interruption.
+5. The Trace Jobs menu lists job status (active, completed, cancelled) and filters by target user name.
+
+### Adopt and cancel
+
+```mermaid
+flowchart LR
+    U[User] --> UI[Trace Jobs Menu]
+    UI -->|"POST /logs/trace-jobs/adopt"| BE[Backend]
+    BE -->|"create managed job from existing flag"| DB[(PostgreSQL)]
+    BE -->|"job adopted"| UI
+
+    SF[Salesforce Tooling API] -->|"existing TraceFlag"| BE
+    UI -->|"DELETE /logs/trace-jobs/{id}"| BE
+    BE -->|"delete associated TraceFlag"| SF
+    BE -->|"mark job cancelled"| DB
 ```
-User creates TraceJob → Creates TraceFlag in Salesforce
-                                    ↓
-                        Scheduler monitors expiry
-                                    ↓
-                        Before 24h limit → Deletes old flag → Creates new flag (sliding window)
-                                    ↓
-                        User cancels → Deletes flag → Marks job completed
+
+**Data flow**
+
+1. Adopting an existing flag reads its Salesforce details and creates a managed trace job in PostgreSQL, so Apexium can renew it automatically.
+2. Cancelling a job deletes its associated TraceFlag from Salesforce and marks the job cancelled in PostgreSQL.
+
+---
+
+## Metadata Browser
+
+**Goal:** Browse Apex Classes, Apex Triggers, and Visualforce Pages from Salesforce or from the local indexed store.
+
+```mermaid
+flowchart LR
+    U[User] --> UI[Metadata Menu]
+    UI -->|"GET /metadata/classes"| BE[Backend]
+    UI -->|"GET /metadata/triggers"| BE
+    UI -->|"GET /metadata/visualforce"| BE
+    BE -->|"fetch live metadata"| SF[Salesforce Tooling API]
+    SF -->|"class, trigger, page records"| BE
+    BE -->|"paginated result"| UI
+
+    UI -->|"GET /metadata/classes/db"| BE
+    UI -->|"GET /metadata/triggers/db"| BE
+    UI -->|"GET /metadata/visualforce/db"| BE
+    BE -->|"search local records"| DB[(PostgreSQL)]
+    DB -->|"filtered result"| UI
 ```
 
-### User Request Flow
+**Data flow**
 
+1. Live requests fetch active Apex classes, triggers, or Visualforce pages directly from Salesforce Tooling API.
+2. Local database requests search the previously polled metadata in PostgreSQL by name, avoiding Salesforce API limits.
+3. Both paths return paginated results to the Metadata menu.
+
+---
+
+## Metadata Change Tracking
+
+**Goal:** Track changes to Apex Classes, Apex Triggers, and Visualforce Pages through scheduled polling, revision history, and diffs.
+
+```mermaid
+flowchart LR
+    SCH[Scheduler] -->|"every 15 minutes"| BE[Backend]
+    BE -->|"incremental metadata poll"| SF[Salesforce Tooling API]
+    SF -->|"changed metadata"| BE
+    BE -->|"compare content hash"| DB[(PostgreSQL)]
+    BE -->|"store revision record"| DB
+    BE -->|"store body snapshot"| S3[(MinIO)]
+
+    U[User] --> UI[Metadata Detail Menu]
+    UI -->|"GET /metadata/history/{type}/{id}"| BE
+    BE -->|"query revision timeline"| DB
+    DB -->|"revisions newest first"| UI
+    UI -->|"GET /metadata/history/{type}/{id}/diff"| BE
+    BE -->|"load snapshot bodies"| S3
+    BE -->|"compute line diff"| UI
+    UI -->|"GET /metadata/details/{type}/{id}"| BE
+    BE -->|"coverage and test classes"| SF
 ```
-React Frontend → REST API → Controller → Service → Salesforce API / PostgreSQL / MinIO
-                                              ↓
-                                        Response to UI
+
+**Data flow**
+
+1. Every 15 minutes, the backend polls Salesforce for Apex classes, triggers, and Visualforce pages.
+2. Changed records are compared by content hash. Each change creates a revision entry in PostgreSQL and a body snapshot in MinIO.
+3. The revision timeline shows revision number, who changed it, when, and the source, ordered newest first.
+4. The diff view loads two snapshot bodies from MinIO. By default it compares previous versus current revision; the From / To selectors can compare any two revisions.
+5. The details view loads coverage and related test class data for a class or trigger.
+
+---
+
+## Coverage Reports
+
+**Goal:** Inspect code coverage per Apex class or trigger and identify which test classes provide coverage.
+
+```mermaid
+flowchart LR
+    U[User] --> UI[Coverage Menu]
+    UI -->|"select class or trigger"| BE[Backend]
+    BE -->|"GET /metadata/details/{type}/{id}"| SF[Salesforce Tooling API]
+    SF -->|"coverage and test class data"| BE
+    BE -->|"coverage result"| UI
+    UI -->|"generate on-demand report"| BE
+    BE -->|"recalculate coverage"| SF
+    SF -->|"updated metrics"| UI
 ```
 
-## Storage Design
+**Data flow**
 
-### PostgreSQL
+1. The user selects an Apex class or trigger.
+2. The backend requests details from Salesforce, including coverage percentage and mapped test classes.
+3. The UI shows coverage per class and which test classes cover it.
+4. On-demand generation refreshes the metrics from Salesforce.
 
-| Table | Stores |
-| --- | --- |
-| `logs` | Debug log metadata — ID, author, class, request time, org ID |
-| `apex_classes` | Apex class records — name, body, coverage, org ID |
-| `apex_triggers` | Apex trigger records — name, body, org ID |
-| `apex_pages` | Visualforce page records — name, markup, org ID |
-| `trace_jobs` | Managed trace jobs — target user, status, schedule config |
-| `debug_levels` | Debug level configurations |
-| `metadata_revision` | Revision timeline — entity type, entity ID, revision number, content hash, changed by, changed at, source, API version |
-| `reports` | Report metadata |
-| `users` | Salesforce user records |
+---
 
-### MinIO (S3-compatible)
+## Report to SOQL
 
-| Bucket | Stores |
-| --- | --- |
-| `sfdc-bucket` | Full debug log body files (.gz), Apex class/trigger/Visualforce revision body snapshots for diff comparison |
+**Goal:** Convert a Salesforce Report's filters and columns into an equivalent SOQL query.
 
-### Redis
+```mermaid
+flowchart LR
+    U[User] --> UI[Reports Menu]
+    UI -->|"GET /metadata/reports"| BE[Backend]
+    BE -->|"list reports"| SF[Salesforce REST API]
+    SF -->|"report metadata"| BE
+    BE -->|"store or return list"| DB[(PostgreSQL)]
+    UI -->|"GET /metadata/reports/db"| BE
+    BE -->|"search local reports"| DB
+    UI -->|"GET /metadata/reports/{id}/describe"| BE
+    BE -->|"describe report"| SF
+    SF -->|"filters, columns, groupings"| BE
+    BE -->|"report structure"| UI
+    UI -->|"GET /metadata/reports/{id}/soql"| BE
+    BE -->|"build SOQL from filters"| BE
+    BE -->|"SOQL query"| UI
+```
 
-| Key pattern | Stores | TTL |
-| --- | --- | --- |
-| `sf_tokens:*` | Salesforce OAuth access tokens | 1 hour |
-| `sf_metadata:*` | Cached metadata queries | 1 hour |
-| `sf_users:*` | Cached user lookups | 1 hour |
+**Data flow**
 
-## Polling Configuration
+1. The Reports menu lists reports from Salesforce or searches locally stored report metadata.
+2. Describe loads full report structure from the Salesforce Analytics API, including filters, columns, and groupings.
+3. SOQL conversion translates the report filters and selected columns into a SOQL query string and returns it to the UI.
 
-Defined in `application.properties`:
+---
 
-| Setting | Value | Purpose |
-| --- | --- | --- |
-| `log.poll.rate` | 1 minute | How often to poll for new debug logs |
-| `metadata.poll.rate` | 15 minutes | How often to poll for metadata changes |
-| `metadata.poll.batch-size` | 200 | Records per metadata poll batch |
-| `log.retention.days` | 15 | Days to retain logs before cleanup |
-| `log.retention.cron` | `0 0 6 * * ?` | Daily cleanup schedule (6 AM) |
+## Debug Levels
 
-## Security
+**Goal:** View available Salesforce debug level configurations and search locally stored ones.
 
-- **OAuth 2.0** — Salesforce Connected App with Client Credentials flow
-- **API Key** — Optional `X-API-Key` header for backend access
-- **CORS** — Configurable allowed origins via `APEXIUM_CORS_ALLOWED_ORIGINS`
-- **Secrets** — Environment variables via `.env` file, never committed to repo
+```mermaid
+flowchart LR
+    U[User] --> UI[Debug Levels Menu]
+    UI -->|"GET /metadata/debug-levels"| BE[Backend]
+    BE -->|"fetch configurations"| SF[Salesforce Tooling API]
+    SF -->|"debug level records"| BE
+    BE -->|"store or cache"| DB[(PostgreSQL)]
+    BE -->|"paginated list"| UI
+    UI -->|"GET /metadata/debug-levels/db"| BE
+    BE -->|"search by name"| DB
+    DB -->|"matching levels"| UI
+```
 
-## Tech Stack
+**Data flow**
 
-| Layer | Technology |
-| --- | --- |
-| Backend | Kotlin 2.1.0, Spring Boot 4.0.6 |
-| Frontend | React 19, TypeScript, Vite |
-| Database | PostgreSQL 17 |
-| Cache | Redis (Alpine) |
-| Object Storage | MinIO (S3-compatible) |
-| Build | Maven (backend), npm (frontend) |
-| Orchestration | Docker Compose |
-| API Protocol | Salesforce REST API & Tooling API |
+1. Live fetch retrieves debug level configurations from Salesforce.
+2. The backend stores or caches the records for local use.
+3. The search view queries PostgreSQL by name without consuming Salesforce API calls.
+
+---
+
+## Users
+
+**Goal:** Find Salesforce users for TraceFlag targets and log author filtering.
+
+```mermaid
+flowchart LR
+    U[User] --> UI[Users Menu]
+    UI -->|"GET /users or /users/db"| BE[Backend]
+    BE -->|"fetch active users"| SF[Salesforce REST API]
+    SF -->|"user records"| BE
+    BE -->|"cache users"| RD[(Redis)]
+    BE -->|"store or query"| DB[(PostgreSQL)]
+    UI -->|"search users"| BE
+    BE -->|"query by name"| DB
+    DB -->|"matching users"| UI
+```
+
+**Data flow**
+
+1. User lookups fetch active Salesforce users and cache them in Redis for repeated dropdown use.
+2. Stored users can be searched locally by name for TraceFlag targets and log filtering.
+
+---
+
+## Admin Cache Management
+
+**Goal:** Clear cached Salesforce data when org metadata or tokens must be refreshed immediately.
+
+```mermaid
+flowchart LR
+    U[User] --> UI[Admin Menu]
+    UI -->|"flush caches"| BE[Backend]
+    BE -->|"delete sf_tokens, sf_metadata, sf_users"| RD[(Redis)]
+    BE -->|"cache cleared"| UI
+```
+
+**Data flow**
+
+1. The Admin action asks the backend to flush Salesforce caches.
+2. The backend deletes cached tokens, metadata queries, and user lookups from Redis.
+3. The next request fetches fresh data from Salesforce.
